@@ -133,6 +133,7 @@ class Webhook extends AbstractWebhook implements WebhookInterface
             return $this;
         }
 
+        $this->validate($paymentRequestId, $merchantId, $orderId, $currency, $paidAmount, $tipAmount, $status);
         if ($status === Atoa::PAYMENT_STATUS_PENDING) {
             $order->addCommentToStatusHistory(
                 __(
