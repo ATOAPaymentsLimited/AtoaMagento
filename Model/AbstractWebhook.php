@@ -9,6 +9,8 @@ use Atoa\AtoaPayment\Model\Payment\Atoa;
 use Magento\Checkout\Model\Session;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\DB\Transaction;
+use Magento\Framework\HTTP\Client\CurlFactory;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Sales\Model\Order\Email\Sender\OrderCommentSender;
 use Magento\Sales\Model\ResourceModel\Order as ResourceOrder;
 use Magento\Sales\Model\ResourceModel\Order\CollectionFactoryInterface;
@@ -16,6 +18,7 @@ use Magento\Sales\Model\Service\InvoiceService;
 
 abstract class AbstractWebhook
 {
+    private END_POINT = 'https://api.atoa.me/api/payments/payment-status/:id?type=request';
     /**
      * @var ConfigProvider
      */
@@ -78,7 +81,8 @@ abstract class AbstractWebhook
      * @param OrderCommentSender $orderSender
      * @param Session $checkoutSession
      * @param HttpRequest $request
-     */
+     * @param CurlFactory $curlFactory
+     */ 
     public function __construct(
         ConfigProvider $configProvider,
         AtoaPaymentLogger $logger,
@@ -88,7 +92,8 @@ abstract class AbstractWebhook
         Transaction $transaction,
         OrderCommentSender $orderSender,
         Session $checkoutSession,
-        HttpRequest $request
+        HttpRequest $request,
+        CurlFactory $curlFactory,
     ) {
         $this->configProvider = $configProvider;
         $this->logger = $logger;
@@ -99,6 +104,7 @@ abstract class AbstractWebhook
         $this->orderSender = $orderSender;
         $this->checkoutSession = $checkoutSession;
         $this->request = $request;
+        $this->curlFactory = $curlFactory;
     }
 
     /**
@@ -185,5 +191,38 @@ abstract class AbstractWebhook
         $rawBody = (string) $this->request->getContent();
         $expected = 'v1=' . hash_hmac('sha256', $rawBody, $secret);
         return hash_equals($expected, $signatureHeader);
+    }
+
+    private function validate($paymentRequestId, $merchantId, $orderId, $currency, $paidAmount, $tipAmount, $status) {
+        END_POINT.str_replace(':id', $paymentRequestId);
+        $curl = $this->curlFactory->create();
+        $curl->setHeaders([
+            'Authorization' => 'Bearer ' . $this->_request->getParam('access_token'),
+            'Content-Type' => 'application/json'
+        ]);
+        $curl->post(self::END_POINT);
+        $response = json_decode($curl->getBody(), true);
+
+        $accessToken = (string) $this->configProvider->getConfig(Atoa::ACCESS_TOKEN);
+        $merchantIdFromAccessToken = explode(':', base64_decode($accessToken))[0];
+
+        if ($merchantIdFromAccessToken != $response['merchantId']) {
+            throw new LocalizedException(__('Merchant Id Not Found'));
+        }
+        if ($orderId != $response['orderId']) {
+            throw new LocalizedException(__('Order Id Not Found'));
+        }
+        if ($response['status'] != $status) {
+            throw new LocalizedException(__('Payment Status Not Found'));
+        }
+        if ($response['currency'] != $currency) {
+            throw new LocalizedException(__('Currency Not Found'));
+        }
+        if ($response['paidAmount'] != $paidAmount) {
+            throw new LocalizedException(__('The payment amount entered does not match the total due.'));
+        }
+        if ($response['tipAmount'] != $tipAmount) {
+            throw new LocalizedException(__('The tip amount entered does not match the total due.'));
+        }
     }
 }
