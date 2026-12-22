@@ -18,7 +18,7 @@ use Magento\Sales\Model\Service\InvoiceService;
 
 abstract class AbstractWebhook
 {
-    private END_POINT = 'https://api.atoa.me/api/payments/payment-status/:id?type=request';
+    private const STATUS_URL = 'https://api.atoa.me/api/payments/payment-status/%s?type=request';
     /**
      * @var ConfigProvider
      */
@@ -68,6 +68,9 @@ abstract class AbstractWebhook
      * @var ?string
      */
     protected ?string $message = null;
+
+    /** @var CurlFactory */
+    protected CurlFactory $curlFactory;
 
     /**
      * Webhook construct.
@@ -193,36 +196,46 @@ abstract class AbstractWebhook
         return hash_equals($expected, $signatureHeader);
     }
 
-    private function validate($paymentRequestId, $merchantId, $orderId, $currency, $paidAmount, $tipAmount, $status) {
-        END_POINT.str_replace(':id', $paymentRequestId);
+    protected function fetchVerifiedPayment(string $paymentRequestId, Order $order): ? array
+    {
         $curl = $this->curlFactory->create();
-        $curl->setHeaders([
-            'Authorization' => 'Bearer ' . $this->_request->getParam('access_token'),
-            'Content-Type' => 'application/json'
-        ]);
-        $curl->post(self::END_POINT);
-        $response = json_decode($curl->getBody(), true);
+        $curl->setTimeout(15);
+        $curl->get(sprintf(self::STATUS_URL, rawurlencode($paymentRequestId)));
+        $payment = json_decode((string)$curl->getBody(), true);
 
-        $accessToken = (string) $this->configProvider->getConfig(Atoa::ACCESS_TOKEN);
-        $merchantIdFromAccessToken = explode(':', base64_decode($accessToken))[0];
+        if ($curl->getStatus() !== 200 || !is_array($payment) || empty($payment['status']) || $payment['status'] === 'PAYMENT_NOT_INITIATED') {
+            throw new LocalizedException(__('Atoa payment status is not available yet. Please retry.'));
+        }
 
-        if ($merchantIdFromAccessToken != $response['merchantId']) {
-            throw new LocalizedException(__('Merchant Id Not Found'));
+        $merchantId = $this->getMerchantIdFromKey();
+        if ($merchantId === null || (string)($payment['merchantId'] ?? '') !== $merchantId || (string)($payment['orderId'] ?? '') !== (string)$order->getIncrementId()) {
+            $this->logger->info('[PAYMENT_CHECK_FAILED] payment is not for this merchant or order',
+                [
+                    'order_id' => $order->getIncrementId(),
+                    'payment_request_id' => $paymentRequestId,
+                ]);
+            return null;
         }
-        if ($orderId != $response['orderId']) {
-            throw new LocalizedException(__('Order Id Not Found'));
+
+        return $payment;
+    }
+
+    protected function isFullAmountPaid(array $payment, Order $order): bool 
+    {
+        $paid = $this->toPennies($payment['paidAmount'] ?? 0) - $this->toPennies($payment['tipAmount'] ?? 0);
+        return $paid === $this->toPennies($order->getGrandTotal()) && ($payment['currency'] ?? '') === $order->getOrderCurrencyCode();
+    }
+
+    private function toPennies($amount): int 
+    {
+        return (int)round((float)$amount * 100);
+    }
+
+    private function getMerchantIdFromKey(): ?string {
+        $decoded = base64_decode((string)$this->configProvider->getConfig(Atoa::ACCESS_TOKEN), true);
+        if ( $decoded === false || strpos ($decoded, ':') === false) {
+            return null;
         }
-        if ($response['status'] != $status) {
-            throw new LocalizedException(__('Payment Status Not Found'));
-        }
-        if ($response['currency'] != $currency) {
-            throw new LocalizedException(__('Currency Not Found'));
-        }
-        if ($response['paidAmount'] != $paidAmount) {
-            throw new LocalizedException(__('The payment amount entered does not match the total due.'));
-        }
-        if ($response['tipAmount'] != $tipAmount) {
-            throw new LocalizedException(__('The tip amount entered does not match the total due.'));
-        }
+        return explode(':', $decoded, 2)[0];
     }
 }
