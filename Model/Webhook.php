@@ -14,6 +14,12 @@ use Magento\Sales\Model\Order\Invoice as OrderInvoice;
 
 class Webhook extends AbstractWebhook implements WebhookInterface
 {
+    /** API statuses meaning the payment is still in progress. */
+    private const IN_PROGRESS_STATUSES = [
+        Atoa::PAYMENT_STATUS_PENDING,
+        Atoa::PAYMENT_STATUS_AWAITING_AUTHORIZATION,
+    ];
+
     /**
      * Execute
      *
@@ -133,15 +139,30 @@ class Webhook extends AbstractWebhook implements WebhookInterface
             return $this;
         }
 
-        $payment = $this.fetchVerifiedPayment((string)$paymentRequestId, $order);
+        $payment = $this->fetchVerifiedPayment((string)$paymentRequestId, $order);
         if ($payment === null) {
             $this->message = 'Payment does not belong to this merchant or order.';
+            $this->logger->info('[PROCESS_WEBHOOK_END] ' . $this->message);
             return $this;
         }
 
+        // A COMPLETED webhook the API can't confirm yet fails, so Atoa retries instead of the order staying unpaid.
+        if ($status === Atoa::PAYMENT_STATUS_COMPLETED
+            && in_array($payment['status'], self::IN_PROGRESS_STATUSES, true)
+        ) {
+            $this->logger->warning('[PROCESS_WEBHOOK_END] COMPLETED webhook not confirmed by the API yet', [
+                'order_id' => $order->getIncrementId(),
+                'payment_request_id' => $paymentRequestId,
+                'api_status' => $payment['status'],
+            ]);
+            throw new LocalizedException(__('Atoa payment is not completed yet. Please retry.'));
+        }
+
+        // From here on, trust the Atoa API response, never the webhook body.
         $status = $payment['status'];
-        $paidAmount = $payment['paidAmount'];
-        $currency = $payment['currency'];
+        $paidAmount = $payment['paidAmount'] ?? null;
+        $currency = $payment['currency'] ?? null;
+
         if ($status === Atoa::PAYMENT_STATUS_PENDING) {
             $order->addCommentToStatusHistory(
                 __(
@@ -155,20 +176,13 @@ class Webhook extends AbstractWebhook implements WebhookInterface
         }
 
         if ($status === Atoa::PAYMENT_STATUS_COMPLETED) {
-            if (!$order->canInvoice()) {
-                $this->message = 'Order already invoiced, nothing to do.';
+            if ($this->isAlreadyPaid($order)) {
+                $this->message = 'Order already paid, invoiced or on hold, nothing to do.';
+                $this->logger->info('[PROCESS_WEBHOOK_END] ' . $this->message, ['order_id' => $order->getIncrementId()]);
                 return $this;
             }
             if (!$this->isFullAmountPaid($payment, $order)) {
-                if ($order->canHold()) {
-                    $order->hold();
-                }
-                $order->addCommentToStatusHistory(__(
-                    'Atoa amount mismatch. Paid %1 %2 (tip %3), expected %4 %5. Not invoiced.',
-                    $payment['paidAmount'], $payment['currency'], $payment['tipAmount'] ?? 0,
-                    $order->getGrandTotal(), $order->getOrderCurrencyCode()
-                )->__toString());
-                $this->resourceOrder->save($order);
+                $this->holdForAmountMismatch($payment, $order, (string)$paymentRequestId);
                 return $this;
             }
             $order->addCommentToStatusHistory(
@@ -220,5 +234,54 @@ class Webhook extends AbstractWebhook implements WebhookInterface
         $this->logger->info('[PROCESS_WEBHOOK_END]', ['process order successfully']);
         $this->logger->info('*******************************************************************');
         return $this;
+    }
+
+    /**
+     * True when a completed payment can no longer be applied: the order is invoiced, on hold or closed, or already
+     * carries the configured paid status (auto invoice off).
+     *
+     * @param Order $order
+     * @return bool
+     */
+    private function isAlreadyPaid(Order $order): bool
+    {
+        if (!$order->canInvoice()) {
+            return true;
+        }
+        $paidStatus = (string)$this->configProvider->getConfig(Atoa::PAID_ORDER_STATUS);
+        return !$this->configProvider->getConfig(Atoa::CREATE_AUTO_INVOICE)
+            && $paidStatus !== ''
+            && $paidStatus !== (string)$this->configProvider->getConfig(Atoa::NEW_ORDER_STATUS)
+            && $order->getStatus() === $paidStatus;
+    }
+
+    /**
+     * Put the order on hold with a note when the paid amount or currency doesn't match. Not invoiced.
+     *
+     * @param array $payment
+     * @param Order $order
+     * @param string $paymentRequestId
+     * @return void
+     * @throws AlreadyExistsException
+     */
+    private function holdForAmountMismatch(array $payment, Order $order, string $paymentRequestId): void
+    {
+        if ($order->canHold()) {
+            $order->hold();
+        }
+        $order->addCommentToStatusHistory(__(
+            'Atoa amount mismatch. Paid %1 %2 (tip %3), expected %4 %5. Not invoiced. Pay request ID: %6',
+            $payment['paidAmount'] ?? 0,
+            $payment['currency'] ?? '',
+            $payment['tipAmount'] ?? 0,
+            $order->getGrandTotal(),
+            $order->getOrderCurrencyCode(),
+            $paymentRequestId
+        )->__toString());
+        $this->resourceOrder->save($order);
+        $this->logger->warning('[PROCESS_WEBHOOK_END] amount or currency mismatch, order on hold', [
+            'order_id' => $order->getIncrementId(),
+            'payment_request_id' => $paymentRequestId,
+        ]);
     }
 }

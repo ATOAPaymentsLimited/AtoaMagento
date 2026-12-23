@@ -5,6 +5,7 @@
         <payment>
             <atoa>
                 <active>1</active>
+                <is_sandbox>0</is_sandbox>
                 <model>AtoaAdapter</model>
                 <order_status_paid>processing</order_status_paid>
                 <order_status_cancel>canceled</order_status_cancel>

@@ -9,8 +9,9 @@ use Atoa\AtoaPayment\Model\Payment\Atoa;
 use Magento\Checkout\Model\Session;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\DB\Transaction;
-use Magento\Framework\HTTP\Client\CurlFactory;
 use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\HTTP\Client\CurlFactory;
+use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Email\Sender\OrderCommentSender;
 use Magento\Sales\Model\ResourceModel\Order as ResourceOrder;
 use Magento\Sales\Model\ResourceModel\Order\CollectionFactoryInterface;
@@ -19,6 +20,9 @@ use Magento\Sales\Model\Service\InvoiceService;
 abstract class AbstractWebhook
 {
     private const STATUS_URL = 'https://api.atoa.me/api/payments/payment-status/%s?type=request';
+    private const STATUS_TIMEOUT_SECONDS = 15;
+    private const PAYMENT_NOT_INITIATED = 'PAYMENT_NOT_INITIATED';
+
     /**
      * @var ConfigProvider
      */
@@ -85,7 +89,7 @@ abstract class AbstractWebhook
      * @param Session $checkoutSession
      * @param HttpRequest $request
      * @param CurlFactory $curlFactory
-     */ 
+     */
     public function __construct(
         ConfigProvider $configProvider,
         AtoaPaymentLogger $logger,
@@ -196,44 +200,101 @@ abstract class AbstractWebhook
         return hash_equals($expected, $signatureHeader);
     }
 
-    protected function fetchVerifiedPayment(string $paymentRequestId, Order $order): ? array
+    /**
+     * Ask Atoa for the real payment. Returns it only when it belongs to this merchant and this order.
+     * Throws when the API can't confirm it yet, so the webhook fails and Atoa retries.
+     *
+     * @param string $paymentRequestId
+     * @param Order $order
+     * @return array|null Null when the payment is for another merchant or order.
+     * @throws LocalizedException
+     */
+    protected function fetchVerifiedPayment(string $paymentRequestId, Order $order): ?array
     {
+        $context = ['order_id' => $order->getIncrementId(), 'payment_request_id' => $paymentRequestId];
         $curl = $this->curlFactory->create();
-        $curl->setTimeout(15);
-        $curl->get(sprintf(self::STATUS_URL, rawurlencode($paymentRequestId)));
+        $curl->setTimeout(self::STATUS_TIMEOUT_SECONDS);
+        try {
+            $curl->get($this->getStatusUrl($paymentRequestId));
+        } catch (\Exception $e) {
+            $this->logger->error('[PAYMENT_CHECK_FAILED] status API unreachable: ' . $e->getMessage(), $context);
+            throw new LocalizedException(__('Atoa payment status is not available yet. Please retry.'));
+        }
         $payment = json_decode((string)$curl->getBody(), true);
 
-        if ($curl->getStatus() !== 200 || !is_array($payment) || empty($payment['status']) || $payment['status'] === 'PAYMENT_NOT_INITIATED') {
+        if ($curl->getStatus() !== 200
+            || !is_array($payment)
+            || empty($payment['status'])
+            || $payment['status'] === self::PAYMENT_NOT_INITIATED
+        ) {
+            $this->logger->warning('[PAYMENT_CHECK_FAILED] status not available, HTTP ' . $curl->getStatus(), $context);
             throw new LocalizedException(__('Atoa payment status is not available yet. Please retry.'));
         }
 
         $merchantId = $this->getMerchantIdFromKey();
-        if ($merchantId === null || (string)($payment['merchantId'] ?? '') !== $merchantId || (string)($payment['orderId'] ?? '') !== (string)$order->getIncrementId()) {
-            $this->logger->info('[PAYMENT_CHECK_FAILED] payment is not for this merchant or order',
-                [
-                    'order_id' => $order->getIncrementId(),
-                    'payment_request_id' => $paymentRequestId,
-                ]);
+        if ($merchantId === null) {
+            $this->logger->error('[PAYMENT_CHECK_FAILED] API key could not be decoded', $context);
+            return null;
+        }
+        if ((string)($payment['merchantId'] ?? '') !== $merchantId
+            || (string)($payment['orderId'] ?? '') !== (string)$order->getIncrementId()
+        ) {
+            $this->logger->warning('[PAYMENT_CHECK_FAILED] payment is not for this merchant or order', $context);
             return null;
         }
 
         return $payment;
     }
 
-    protected function isFullAmountPaid(array $payment, Order $order): bool 
+    /**
+     * Status API URL for a payment request; sandbox keys must be checked against the sandbox.
+     *
+     * @param string $paymentRequestId
+     * @return string
+     */
+    private function getStatusUrl(string $paymentRequestId): string
     {
-        $paid = $this->toPennies($payment['paidAmount'] ?? 0) - $this->toPennies($payment['tipAmount'] ?? 0);
-        return $paid === $this->toPennies($order->getGrandTotal()) && ($payment['currency'] ?? '') === $order->getOrderCurrencyCode();
+        $url = sprintf(self::STATUS_URL, rawurlencode($paymentRequestId));
+        if ($this->configProvider->getConfig(Atoa::IS_SANDBOX)) {
+            $url .= '&env=sandbox';
+        }
+        return $url;
     }
 
-    private function toPennies($amount): int 
+    /**
+     * True when the paid amount minus tip equals the grand total (in pennies) and the currency matches.
+     *
+     * @param array $payment
+     * @param Order $order
+     * @return bool
+     */
+    protected function isFullAmountPaid(array $payment, Order $order): bool
+    {
+        $paid = $this->toPennies($payment['paidAmount'] ?? 0) - $this->toPennies($payment['tipAmount'] ?? 0);
+        return $paid === $this->toPennies($order->getGrandTotal())
+            && ($payment['currency'] ?? '') === $order->getOrderCurrencyCode();
+    }
+
+    /**
+     * Money as whole pennies, so float rounding can't break the comparison.
+     *
+     * @param mixed $amount
+     * @return int
+     */
+    private function toPennies($amount): int
     {
         return (int)round((float)$amount * 100);
     }
 
-    private function getMerchantIdFromKey(): ?string {
+    /**
+     * Our merchant ID from our own API key: base64("merchantId:secret").
+     *
+     * @return string|null Null when the key can't be decoded.
+     */
+    private function getMerchantIdFromKey(): ?string
+    {
         $decoded = base64_decode((string)$this->configProvider->getConfig(Atoa::ACCESS_TOKEN), true);
-        if ( $decoded === false || strpos ($decoded, ':') === false) {
+        if ($decoded === false || strpos($decoded, ':') === false) {
             return null;
         }
         return explode(':', $decoded, 2)[0];

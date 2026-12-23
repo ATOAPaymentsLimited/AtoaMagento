@@ -5,7 +5,7 @@ Atoa is an Authorised UK Payment Institution (FRN #1007647) powering growth for 
 [![Magento 2.4](https://img.shields.io/badge/Magento-2.4.4%2B-orange)](https://devdocs.magento.com)
 [![PHP 8.1+](https://img.shields.io/badge/PHP-8.1%2B-blue)](https://www.php.net)
 [![License: OSL-3.0](https://img.shields.io/badge/License-OSL--3.0-green)](https://opensource.org/licenses/OSL-3.0)
-[![Version](https://img.shields.io/badge/Version-2.0.0-brightgreen)](https://github.com/ATOAPaymentsLimited/AtoaMagento/releases)
+[![Version](https://img.shields.io/badge/Version-2.0.1-brightgreen)](https://github.com/ATOAPaymentsLimited/AtoaMagento/releases)
 
 ---
 
@@ -107,7 +107,7 @@ Replace `YOUR_GITHUB_TOKEN` with a [GitHub personal access token](https://github
 **3. Require the module:**
 
 ```bash
-composer require atoa/module-atoa-payment:2.0.0
+composer require atoa/module-atoa-payment:2.0.1
 ```
 
 **4. Enable and deploy:**
