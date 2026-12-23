@@ -11,6 +11,7 @@ use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\DB\Transaction;
 use Magento\Framework\HTTP\Client\CurlFactory;
 use Magento\Framework\Exception\LocalizedException;
+use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Email\Sender\OrderCommentSender;
 use Magento\Sales\Model\ResourceModel\Order as ResourceOrder;
 use Magento\Sales\Model\ResourceModel\Order\CollectionFactoryInterface;
@@ -200,7 +201,11 @@ abstract class AbstractWebhook
     {
         $curl = $this->curlFactory->create();
         $curl->setTimeout(15);
-        $curl->get(sprintf(self::STATUS_URL, rawurlencode($paymentRequestId)));
+        try {
+            $curl->get(sprintf(self::STATUS_URL, rawurlencode($paymentRequestId)));
+        } catch (Exception $e) {
+            throw new LocalizedException(__('Atoa payment status is not available yet. Please retry.'));
+        }
         $payment = json_decode((string)$curl->getBody(), true);
 
         if ($curl->getStatus() !== 200 || !is_array($payment) || empty($payment['status']) || $payment['status'] === 'PAYMENT_NOT_INITIATED') {

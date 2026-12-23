@@ -133,7 +133,7 @@ class Webhook extends AbstractWebhook implements WebhookInterface
             return $this;
         }
 
-        $payment = $this.fetchVerifiedPayment((string)$paymentRequestId, $order);
+        $payment = $this->fetchVerifiedPayment((string)$paymentRequestId, $order);
         if ($payment === null) {
             $this->message = 'Payment does not belong to this merchant or order.';
             return $this;
