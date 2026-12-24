@@ -203,7 +203,7 @@ abstract class AbstractWebhook
         $curl->setTimeout(15);
         try {
             $curl->get(sprintf(self::STATUS_URL, rawurlencode($paymentRequestId)));
-        } catch (Exception $e) {
+        } catch (\Exception $e) {
             throw new LocalizedException(__('Atoa payment status is not available yet. Please retry.'));
         }
         $payment = json_decode((string)$curl->getBody(), true);

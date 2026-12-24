@@ -156,7 +156,8 @@ class Webhook extends AbstractWebhook implements WebhookInterface
 
         if ($status === Atoa::PAYMENT_STATUS_COMPLETED) {
             if (!$order->canInvoice()) {
-                $this->message = 'Order already invoiced, nothing to do.';
+                $this->message = sprintf('Order cannot be invoiced (state: %s), nothing to do.', $order->getState());
+                $this->logger->info('[PROCESS_WEBHOOK_END] ' . $this->message);
                 return $this;
             }
             if (!$this->isFullAmountPaid($payment, $order)) {
