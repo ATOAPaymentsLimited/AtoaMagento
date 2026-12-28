@@ -16,7 +16,7 @@ use Magento\Store\Model\StoreManagerInterface;
 
 class GenerateWebhookUrl extends Action
 {
-    private const END_POINT = 'https://api.atoa.me/api/webhook/integrations/magento';
+    private const END_POINT = 'https://devapi.atoa.me/api/webhook/integrations/magento';
 
     /**
      * @var CurlFactory

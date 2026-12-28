@@ -19,7 +19,7 @@ use Magento\Sales\Model\Service\InvoiceService;
 
 abstract class AbstractWebhook
 {
-    private const STATUS_URL = 'https://api.atoa.me/api/payments/payment-status/%s?type=request';
+    private const STATUS_URL = 'https://devapi.atoa.me/api/payments/payment-status/%s?type=request';
     /**
      * @var ConfigProvider
      */
