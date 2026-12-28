@@ -13,7 +13,7 @@ use Magento\Store\Model\StoreManagerInterface;
 
 class RedirectUrl
 {
-    private const END_POINT = 'https://api.atoa.me/api/payments/process-payment';
+    private const END_POINT = 'https://devapi.atoa.me/api/payments/process-payment';
 
     /**
      * @var ConfigProvider

@@ -9,7 +9,7 @@ use Magento\Framework\Serialize\Serializer\Json;
 
 class InstitutionsService
 {
-    private const INSTITUTIONS_URL        = 'https://api.atoa.me/api/institutions/customer';
+    private const INSTITUTIONS_URL        = 'https://devapi.atoa.me/api/institutions/customer';
     private const CACHE_KEY               = 'atoa_bank_logos';
     private const CACHE_LIFETIME          = 86400; // 1 day
     private const CACHE_LIFETIME_ON_ERROR = 300;   // 5 min — retry quickly after API failures
