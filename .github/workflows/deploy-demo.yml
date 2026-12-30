@@ -1,0 +1,51 @@
+name: Deploy to demo store
+
+# Installs the tip of main on the Magento demo store. The SSH key can run only the
+# server's magento-deploy script, which decides what is deployed.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-demo
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Off until the repository variable HOSTINGER_DEPLOY is "true"
+    if: github.ref == 'refs/heads/main' && vars.HOSTINGER_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: demo
+    steps:
+      - name: Update the plugin
+        env:
+          SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+          HOST: ${{ secrets.HOSTINGER_HOST }}
+          DEPLOY_USER: ${{ secrets.HOSTINGER_USER }}
+        run: |
+          set -euo pipefail
+          for name in SSH_KEY KNOWN_HOSTS HOST DEPLOY_USER; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::secret $name is empty - set it on the demo environment"
+              exit 1
+            fi
+          done
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/deploy_key" "$HOME/.ssh/known_hosts"
+          ssh -n \
+            -i "$HOME/.ssh/deploy_key" \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o StrictHostKeyChecking=yes \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o ConnectTimeout=20 \
+            -o ServerAliveInterval=30 \
+            "${DEPLOY_USER}@${HOST}" deploy

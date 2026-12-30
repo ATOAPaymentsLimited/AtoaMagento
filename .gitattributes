@@ -1,0 +1,3 @@
+# Keep repository-only files out of the package merchants install
+/.github export-ignore
+/.gitattributes export-ignore
