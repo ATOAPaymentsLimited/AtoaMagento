@@ -133,6 +133,15 @@ class Webhook extends AbstractWebhook implements WebhookInterface
             return $this;
         }
 
+        $payment = $this->fetchVerifiedPayment((string)$paymentRequestId, $order);
+        if ($payment === null) {
+            $this->message = 'Payment does not belong to this merchant or order.';
+            return $this;
+        }
+
+        $status = $payment['status'];
+        $paidAmount = $payment['paidAmount'];
+        $currency = $payment['currency'];
         if ($status === Atoa::PAYMENT_STATUS_PENDING) {
             $order->addCommentToStatusHistory(
                 __(
@@ -146,6 +155,23 @@ class Webhook extends AbstractWebhook implements WebhookInterface
         }
 
         if ($status === Atoa::PAYMENT_STATUS_COMPLETED) {
+            if (!$order->canInvoice()) {
+                $this->message = sprintf('Order cannot be invoiced (state: %s), nothing to do.', $order->getState());
+                $this->logger->info('[PROCESS_WEBHOOK_END] ' . $this->message);
+                return $this;
+            }
+            if (!$this->isFullAmountPaid($payment, $order)) {
+                if ($order->canHold()) {
+                    $order->hold();
+                }
+                $order->addCommentToStatusHistory(__(
+                    'Atoa amount mismatch. Paid %1 %2 (tip %3), expected %4 %5. Not invoiced.',
+                    $payment['paidAmount'], $payment['currency'], $payment['tipAmount'] ?? 0,
+                    $order->getGrandTotal(), $order->getOrderCurrencyCode()
+                )->__toString());
+                $this->resourceOrder->save($order);
+                return $this;
+            }
             $order->addCommentToStatusHistory(
                 __(
                     'Captured amount of %1 %2 online. Pay request ID: %3 ',

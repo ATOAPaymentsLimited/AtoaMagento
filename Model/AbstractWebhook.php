@@ -9,6 +9,9 @@ use Atoa\AtoaPayment\Model\Payment\Atoa;
 use Magento\Checkout\Model\Session;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\DB\Transaction;
+use Magento\Framework\HTTP\Client\CurlFactory;
+use Magento\Framework\Exception\LocalizedException;
+use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Email\Sender\OrderCommentSender;
 use Magento\Sales\Model\ResourceModel\Order as ResourceOrder;
 use Magento\Sales\Model\ResourceModel\Order\CollectionFactoryInterface;
@@ -16,6 +19,7 @@ use Magento\Sales\Model\Service\InvoiceService;
 
 abstract class AbstractWebhook
 {
+    private const STATUS_URL = 'https://api.atoa.me/api/payments/payment-status/%s?type=request';
     /**
      * @var ConfigProvider
      */
@@ -66,6 +70,9 @@ abstract class AbstractWebhook
      */
     protected ?string $message = null;
 
+    /** @var CurlFactory */
+    protected CurlFactory $curlFactory;
+
     /**
      * Webhook construct.
      *
@@ -78,7 +85,8 @@ abstract class AbstractWebhook
      * @param OrderCommentSender $orderSender
      * @param Session $checkoutSession
      * @param HttpRequest $request
-     */
+     * @param CurlFactory $curlFactory
+     */ 
     public function __construct(
         ConfigProvider $configProvider,
         AtoaPaymentLogger $logger,
@@ -88,7 +96,8 @@ abstract class AbstractWebhook
         Transaction $transaction,
         OrderCommentSender $orderSender,
         Session $checkoutSession,
-        HttpRequest $request
+        HttpRequest $request,
+        CurlFactory $curlFactory,
     ) {
         $this->configProvider = $configProvider;
         $this->logger = $logger;
@@ -99,6 +108,7 @@ abstract class AbstractWebhook
         $this->orderSender = $orderSender;
         $this->checkoutSession = $checkoutSession;
         $this->request = $request;
+        $this->curlFactory = $curlFactory;
     }
 
     /**
@@ -185,5 +195,52 @@ abstract class AbstractWebhook
         $rawBody = (string) $this->request->getContent();
         $expected = 'v1=' . hash_hmac('sha256', $rawBody, $secret);
         return hash_equals($expected, $signatureHeader);
+    }
+
+    protected function fetchVerifiedPayment(string $paymentRequestId, Order $order): ? array
+    {
+        $curl = $this->curlFactory->create();
+        $curl->setTimeout(15);
+        try {
+            $curl->get(sprintf(self::STATUS_URL, rawurlencode($paymentRequestId)));
+        } catch (\Exception $e) {
+            throw new LocalizedException(__('Atoa payment status is not available yet. Please retry.'));
+        }
+        $payment = json_decode((string)$curl->getBody(), true);
+
+        if ($curl->getStatus() !== 200 || !is_array($payment) || empty($payment['status']) || $payment['status'] === 'PAYMENT_NOT_INITIATED') {
+            throw new LocalizedException(__('Atoa payment status is not available yet. Please retry.'));
+        }
+
+        $merchantId = $this->getMerchantIdFromKey();
+        if ($merchantId === null || (string)($payment['merchantId'] ?? '') !== $merchantId || (string)($payment['orderId'] ?? '') !== (string)$order->getIncrementId()) {
+            $this->logger->info('[PAYMENT_CHECK_FAILED] payment is not for this merchant or order',
+                [
+                    'order_id' => $order->getIncrementId(),
+                    'payment_request_id' => $paymentRequestId,
+                ]);
+            return null;
+        }
+
+        return $payment;
+    }
+
+    protected function isFullAmountPaid(array $payment, Order $order): bool 
+    {
+        $paid = $this->toPennies($payment['paidAmount'] ?? 0) - $this->toPennies($payment['tipAmount'] ?? 0);
+        return $paid === $this->toPennies($order->getGrandTotal()) && ($payment['currency'] ?? '') === $order->getOrderCurrencyCode();
+    }
+
+    private function toPennies($amount): int 
+    {
+        return (int)round((float)$amount * 100);
+    }
+
+    private function getMerchantIdFromKey(): ?string {
+        $decoded = base64_decode((string)$this->configProvider->getConfig(Atoa::ACCESS_TOKEN), true);
+        if ( $decoded === false || strpos ($decoded, ':') === false) {
+            return null;
+        }
+        return explode(':', $decoded, 2)[0];
     }
 }
